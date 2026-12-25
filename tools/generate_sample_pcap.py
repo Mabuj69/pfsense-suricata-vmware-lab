@@ -8,7 +8,7 @@ import struct
 CLIENT = "192.168.10.10"
 SERVER = "192.168.20.20"
 CLIENT_MAC = bytes.fromhex("02000000000a")
-SERVER_MAC = bytes.fromhex("020000000014")
+GATEWAY_MAC = bytes.fromhex("020000000001")
 START_SECONDS = 1_798_156_800
 
 
@@ -33,9 +33,9 @@ def ipv4_packet(source: str, destination: str, protocol: int, payload: bytes, id
 
 def ethernet(source: str, destination: str, protocol: int, payload: bytes, ident: int) -> bytes:
     if source == CLIENT:
-        source_mac, destination_mac = CLIENT_MAC, SERVER_MAC
+        source_mac, destination_mac = CLIENT_MAC, GATEWAY_MAC
     else:
-        source_mac, destination_mac = SERVER_MAC, CLIENT_MAC
+        source_mac, destination_mac = GATEWAY_MAC, CLIENT_MAC
     return destination_mac + source_mac + struct.pack("!H", 0x0800) + ipv4_packet(source, destination, protocol, payload, ident)
 
 
@@ -123,3 +123,4 @@ http_exchange(42000, "/ids-lab.txt", b"Suricata VMware lab\n")
 http_exchange(42001, "/", b"Lab HTTP response\n")
 
 write_pcap(Path(__file__).resolve().parents[1] / "pcap" / "lab-sample-synthetic.pcap")
+
