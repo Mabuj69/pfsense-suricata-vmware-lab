@@ -6,4 +6,4 @@ alert http 192.168.10.10 any -> 192.168.20.20 8000 (msg:"LAB HTTP GET /ids-lab.t
 
 alert tcp 192.168.10.10 any -> 192.168.20.20 any (msg:"LAB repeated TCP SYN packets"; flags:S; flow:stateless; detection_filter:track by_src, count 4, seconds 10; sid:1000003; rev:1;)
 
-alert http 192.168.10.10 any -> 192.168.20.20 8000 (msg:"LAB HTTP request to service on port 8000"; flow:established,to_server; sid:1000004; rev:1;)
+alert http 192.168.10.10 any -> 192.168.20.20 8000 (msg:"LAB HTTP GET to service on port 8000"; flow:established,to_server; http.method; content:"GET"; bsize:3; sid:1000004; rev:2;)
