@@ -195,15 +195,11 @@ PCAP này không được thu bằng Suricata hay VMware. Khi báo cáo, gọi n
 
 Bạn có thể dựng lại tệp này bằng `python tools/generate_sample_pcap.py`. Timestamp, địa chỉ MAC, gói tin và nội dung HTTP đều là dữ liệu tổng hợp.
 
-## Công bố repo GitHub
+## Repo GitHub
 
-1. Tạo repo GitHub tên `pfsense-suricata-vmware-lab`.
-2. Đặt repo thành public nếu bạn muốn chia sẻ tài liệu này với mọi người.
-3. Tải lên `README.md`, `rules/lab.rules` và `pcap/lab-sample-synthetic.pcap`.
-4. Trước khi thêm PCAP tự thu, mở nó bằng Wireshark và loại bỏ traffic quản trị, cookie, thông tin xác thực, địa chỉ ngoài lab và dữ liệu cá nhân.
-5. Ghi rõ PCAP là tổng hợp hay thực đo. Không gọi kết quả dự kiến là kết quả thực nghiệm.
+Repo công khai nằm tại [Mabuj69/pfsense-suricata-vmware-lab](https://github.com/Mabuj69/pfsense-suricata-vmware-lab). Nội dung mẫu gồm hướng dẫn, rule, script và PCAP tổng hợp.
 
-Tệp mẫu trong repo không chứa traffic thật từ mạng gia đình. Hãy kiểm tra lại PCAP của bạn trước khi công bố.
+Trước khi thay PCAP tổng hợp bằng bản ghi thật, mở bản ghi bằng Wireshark. Loại bỏ traffic quản trị, cookie, thông tin xác thực, địa chỉ ngoài lab và dữ liệu cá nhân. Ghi rõ PCAP là tổng hợp hay thực đo.
 
 ## Tham khảo
 
