@@ -153,7 +153,7 @@ Chỉ chạy lệnh sau từ Ubuntu A đến Ubuntu B trong mạng lab:
 nmap -sT -Pn -p 22,80,443,8000,8080 192.168.20.20
 ```
 
-SID `1000003` theo dõi chuỗi TCP SYN từ A đến B. `detection_filter` phát cảnh báo khi số SYN từ cùng nguồn vượt ngưỡng rule trong khoảng thời gian cấu hình. Cảnh báo cho biết có nhiều lần thử mở kết nối trong thời gian ngắn. Nó không tự nhận diện Nmap và không chứng minh khai thác.
+SID `1000003` theo dõi TCP SYN từ A đến B. Rule đặt `count 4, seconds 10`, vì vậy cảnh báo bắt đầu từ SYN thứ năm của cùng nguồn trong cửa sổ 10 giây. PCAP mẫu có năm SYN quét cổng trong khoảng thời gian đó. Các SYN khác từ cùng nguồn trong cửa sổ cũng được tính, nên đây là ngưỡng lưu lượng chứ không phải bộ nhận diện Nmap. Cảnh báo cho biết có nhiều lần thử mở kết nối trong thời gian ngắn, nhưng không chứng minh khai thác.
 
 `-sT` dùng kết nối TCP thông thường. Kết quả cổng `open`, `closed` hoặc `filtered` phản ánh phản hồi quan sát được. Nếu Suricata không cảnh báo, xem lại rule đã nạp, thời gian quét, cổng interface và log instance.
 
@@ -208,3 +208,4 @@ Trước khi thay PCAP tổng hợp bằng bản ghi thật, mở bản ghi bằ
 - [Suricata: Rule documentation](https://docs.suricata.io/en/latest/rules/intro.html)
 - [Suricata: HTTP keywords](https://docs.suricata.io/en/latest/rules/http-keywords.html)
 - [Rapid7: Metasploit documentation](https://docs.metasploit.com/)
+
