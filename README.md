@@ -1,73 +1,63 @@
-# Lab phân tích lưu lượng với pfSense và Suricata trên VMware
+# Phân tích lưu lượng với Suricata và pfSense trên VMware Workstation
 
-Lab này đặt hai máy Ubuntu trên hai mạng VMware host-only riêng. pfSense định tuyến giữa chúng và Suricata theo dõi cổng LAN. Bạn tạo lưu lượng ping, HTTP, quét cổng giới hạn bằng Nmap và yêu cầu HTTP từ mô-đun kiểm tra phiên bản của Metasploit.
+Hai máy Ubuntu ở hai mạng riêng trao đổi dữ liệu qua pfSense. Suricata theo dõi cổng LAN của pfSense ở chế độ IDS. Bài tập giúp bạn trả lời ba câu hỏi khi thấy cảnh báo. Gói nào khớp luật? Máy đích có trả lời không? Dữ liệu đủ để kết luận điều gì?
 
-Hướng dẫn này chưa được chạy trong VM của bạn. Các diễn giải SID dưới đây mô tả rule và lưu lượng mẫu, không phải kết quả đo trên máy thật.
+**Thực hành ngay** · Mở [PCAP chính](pcap/lab-sample-synthetic.pcap) và [PCAP đối chứng](pcap/http-control-synthetic.pcap) trong Wireshark. So sánh hai yêu cầu HTTP với [bốn luật Suricata](rules/lab.rules) và bảng phân tích bên dưới.
 
-Thư mục `rules/lab.rules` có các chữ ký mẫu. `pcap/lab-sample-synthetic.pcap` là gói tin tổng hợp để luyện đọc cảnh báo. PCAP đó không phải bản ghi thực từ pfSense hay Metasploit. Hãy thay bằng PCAP bạn tự thu nếu muốn công bố kết quả thực nghiệm.
+**Phạm vi bằng chứng** · Hai PCAP do [Python tạo ngoại tuyến](tools/generate_sample_pcap.py). Số khung trong bảng được đọc từ các tệp này. Cấu hình VMware là phương án triển khai. Repo chưa có bản bắt gói trực tiếp từ máy ảo.
 
-## Sơ đồ mạng
+## Đọc cảnh báo theo SID
+
+SID là mã của luật. Mỗi dòng dưới đây giải thích điều kiện khớp trên PCAP chính gồm 28 khung. Khung chứa dữ liệu HTTP và khung Suricata ghi trong `pcap_cnt` có thể khác nhau do quá trình ghép luồng TCP.
+
+| SID và phiên bản | Bằng chứng trong PCAP chính | Cách diễn giải |
+| --- | --- | --- |
+| `1000001` rev 1 | Khung 1 là ICMP Echo Request, type 8, code 0. Khung 2 là Echo Reply. | Luật nhận ra yêu cầu từ A. Khung 2 xác nhận B đã trả lời. Nếu chỉ có cảnh báo, chưa thể kết luận ping thành công. |
+| `1000002` rev 1 | Khung 18 chứa `GET /ids-lab.txt`. Khung 20 trả về `200 OK`. | Luật yêu cầu đúng phương thức GET và URI đã chuẩn hóa dài 12 byte. Dùng phản hồi cùng luồng để xác nhận kết quả. |
+| `1000003` rev 1 | Bảy gói SYN từ A ở khung 3, 5, 7, 9, 13, 15 và 22 nằm trong 1,9 giây. | Luật đếm theo IP nguồn. Sau 4 SYN trong 10 giây, ba SYN tiếp theo vượt ngưỡng. Hai SYN cuối mở kết nối HTTP. Cảnh báo có thể do ứng dụng kết nối lại và chưa đủ để kết luận có tấn công. |
+| `1000004` rev 2 | Khung 18 và 25 chứa GET tới TCP/8000. Khung 20 và 27 trả về `200 OK`. | Luật này chấp nhận mọi đường dẫn. GET đầu khớp cả hai luật HTTP, GET `/` chỉ khớp luật này. Hai cảnh báo có thể cùng mô tả một giao dịch. |
+
+**Mẫu đối chứng** gồm 7 khung, một kết nối TCP và một `GET /` tại khung 4. Phản hồi ở khung 6. Chỉ SID `1000004` được kỳ vọng xuất hiện. Nếu cả hai luật HTTP cùng báo, hãy kiểm tra lại URI và phiên bản luật đã nạp.
+
+Trong Wireshark, dùng `icmp`, `tcp.flags.syn == 1 && tcp.flags.ack == 0`, `http.request` hoặc `http.response` để đối chiếu từng nhóm. Nếu Wireshark chưa nhận dạng HTTP, chọn một gói TCP/8000 rồi chọn **Analyze > Decode As > HTTP**. Lọc theo `tcp.stream` để ghép đúng cặp yêu cầu và phản hồi.
+
+## Bố trí ba máy ảo
 
 ```text
-Ubuntu A, máy tạo lưu lượng
-192.168.10.10/24
-       |
-       | VMnet2, host-only
-       |
-pfSense LAN 192.168.10.1/24
-  Suricata IDS theo dõi LAN
-pfSense OPT1 192.168.20.1/24
-       |
-       | VMnet3, host-only
-       |
-Ubuntu B, máy dịch vụ
-192.168.20.20/24, TCP/8000
-
-pfSense WAN nối VMnet8 NAT khi cần tải gói.
+Ubuntu Desktop A                      Ubuntu Server B
+192.168.10.10                         192.168.20.20:8000
+      | VMnet1                              | VMnet2
+      |                                     |
+ LAN 192.168.10.1 --- pfSense --- OPT1 192.168.20.1
+     Suricata IDS        |
+                       WAN
+                  VMnet8 (NAT)
 ```
 
-Chọn dải mạng không trùng với LAN hiện tại của máy thật hoặc VPN. Không gắn Ubuntu A hay Ubuntu B vào mạng bridged. Các tên VMnet có thể khác nếu VMware của bạn đã dùng chúng.
+| Máy | Mạng VMware | Địa chỉ IPv4 | Gateway |
+| --- | --- | --- | --- |
+| pfSense WAN | NAT, thường là VMnet8 | DHCP | VMware NAT |
+| pfSense LAN | Custom, VMnet1 | `192.168.10.1/24` | Để trống |
+| pfSense OPT1 | Custom, VMnet2 | `192.168.20.1/24` | Để trống |
+| Ubuntu Desktop A | Custom, VMnet1 | `192.168.10.10/24` | `192.168.10.1` |
+| Ubuntu Server B | Custom, VMnet2 | `192.168.20.20/24` | `192.168.20.1` |
 
-## Yêu cầu
+### 1. Kiểm tra VMware Workstation
 
-- VMware Workstation Pro trên Windows.
-- ISO cài đặt pfSense CE và ISO Ubuntu Server hoặc Desktop.
-- Ba VM. Dành khoảng 2 GB RAM cho pfSense và 1 đến 2 GB cho mỗi Ubuntu.
-- Đĩa ảo 16 GB trở lên cho mỗi máy Ubuntu. pfSense chỉ cần vài GB.
-- Nmap trên Ubuntu A. Metasploit Framework chỉ cần nếu bạn muốn thử mô-đun scanner.
+1. Với VM ở trạng thái **Suspended**, dùng **Resume** để kiểm tra cấu hình hiện có. Nếu cần thay card mạng, hãy tắt máy đúng cách từ hệ điều hành khách. Giữ nguyên tệp trạng thái và tệp khóa.
+2. Mở **Edit > Virtual Network Editor**. Xác nhận VMnet1 và VMnet2 là hai mạng **Host-only** riêng. Kiểm tra subnet, DHCP và địa chỉ adapter của Windows trước khi thay đổi. VMnet8, mạng gia đình và VPN cần dùng dải khác hai mạng lab.
+3. Nếu VMnet đang phục vụ máy khác, giữ nguyên cấu hình dùng chung và chọn hai VMnet riêng còn trống cho lab. Với mạng riêng mới, dùng subnet theo bảng, tắt DHCP VMware và bỏ chọn **Connect a host virtual adapter** để tránh tranh địa chỉ `.1`. Giữ các máy ngoài bài tập tách khỏi cả hai mạng.
+4. Trong **VM > Settings**, kiểm tra từng **Network Adapter** của pfSense. Ghi lại địa chỉ MAC ở **Advanced** và mạng tương ứng. A và B mỗi máy chỉ cần một card mạng. Bật **Connect at power on**. Tránh dùng Bridged.
+5. Nếu thiếu A, chọn **File > New Virtual Machine > Typical**, chọn ISO Ubuntu Desktop 24.04, đặt tên `Ubuntu-Client`. Gợi ý 2 vCPU, 4 GB RAM, đĩa 30 GB. Trước lần khởi động đầu, chọn **Customize Hardware > Network Adapter > Custom > VMnet1**. Hoàn tất cài đặt Ubuntu. Giữ lại pfSense và B nếu đã có sẵn.
 
-## Tạo mạng VMware
+Nếu cả A và B cùng nối một VMnet và cùng subnet, chúng có thể trao đổi trực tiếp. Khi đó IDS trên pfSense có thể bỏ lỡ gói tin.
 
-1. Mở VMware Workstation và chọn `Edit > Virtual Network Editor`. Mở quyền quản trị nếu VMware yêu cầu.
-2. Tạo `VMnet2` ở chế độ `Host-only`, đặt subnet `192.168.10.0/24` và tắt DHCP VMware.
-3. Tạo `VMnet3` ở chế độ `Host-only`, đặt subnet `192.168.20.0/24` và tắt DHCP VMware.
-4. Bỏ chọn `Connect a host virtual adapter to this network` cho VMnet2 và VMnet3. Nếu giữ adapter host, đặt IP của nó khác địa chỉ `.1` mà pfSense sẽ dùng.
-5. Giữ `VMnet8` ở chế độ NAT để pfSense có thể truy cập Internet trong lúc cài gói. Xác nhận subnet VMnet8 không trùng với hai subnet lab.
-6. Trong phần cài mạng pfSense, nối card thứ nhất với VMnet8, card thứ hai với VMnet2 và card thứ ba với VMnet3.
-7. Nối Ubuntu A với VMnet2. Nối Ubuntu B với VMnet3.
-8. Quản trị pfSense từ trình duyệt bên trong Ubuntu A qua `https://192.168.10.1`.
+### 2. Xác nhận đường đi qua pfSense
 
-Nếu VMware tự gán card theo thứ tự khác, dùng địa chỉ MAC trong VMware và menu console pfSense để nhận diện. Đừng đoán cổng WAN, LAN hoặc OPT1 theo tên `Network Adapter`.
-
-## Cài và gán cổng pfSense
-
-1. Tạo VM pfSense với ba card mạng. Khởi động ISO pfSense và hoàn tất trình cài đặt.
-2. Tại console pfSense, chọn mục gán interface. Đặt card VMnet8 làm WAN, VMnet2 làm LAN và VMnet3 làm OPT1.
-3. Đặt IPv4 LAN là `192.168.10.1/24`. Tắt DHCP trên LAN nếu muốn dùng địa chỉ tĩnh như sơ đồ.
-4. Mở giao diện pfSense từ Ubuntu A bằng `https://192.168.10.1`. Chấp nhận chứng thư tự ký của firewall trong lab.
-5. Vào `Interfaces > Assignments`. Thêm cổng còn lại thành OPT1, bật cổng đó và đặt IPv4 `192.168.20.1/24`.
-6. Đặt Ubuntu A là `192.168.10.10/24`, gateway `192.168.10.1`.
-7. Đặt Ubuntu B là `192.168.20.20/24`, gateway `192.168.20.1`.
-
-Nếu WAN dùng VMnet8 DHCP, địa chỉ WAN thường thuộc mạng NAT riêng của VMware. Không thêm NAT giữa LAN và OPT1. Nếu cần Internet trong lúc cài gói, chỉ bật WAN NAT tạm thời.
-
-Trong Ubuntu Desktop, mở `Settings > Network`, chọn bánh răng của kết nối có dây, rồi đặt IPv4 thành Manual. Nhập IP, netmask `255.255.255.0` và gateway theo bảng địa chỉ trên.
-
-Trong Ubuntu Server, xem tên cổng bằng `ip link`. Sửa `ens33` trong ví dụ dưới thành tên thật của card VMnet3:
-
-```bash
-sudo nano /etc/netplan/01-lab.yaml
-```
+1. Ở console pfSense, đối chiếu MAC với tên cổng. Chỉ dùng **Assign Interfaces** nếu gán sai. Dùng **Set interface(s) IP address** khi cần sửa IP. Đặt LAN theo bảng và giữ console mở trong lúc thay đổi. Nếu đã có cấu hình, sao lưu trước khi sửa.
+2. Trên A, mở **Settings > Network > Wired > IPv4 > Manual**. Điền IP, netmask `255.255.255.0` và gateway theo bảng. Kết nối lại rồi truy cập `https://192.168.10.1` từ A. Xác minh đây là giao diện pfSense của lab.
+3. Tại **Interfaces > Assignments**, kiểm tra OPT1. Nếu thiếu, thêm card của VMnet2. Vào **Interfaces > OPT1**, bật interface và chọn **Static IPv4** theo bảng. Để trống upstream gateway trên cả hai cổng nội bộ. Giữ định tuyến trực tiếp giữa LAN và OPT1.
+4. Từ console B, chạy `ip -br link` và `sudo netplan get`. Sao lưu tệp Netplan đang quản lý card VMnet2 trước khi sửa. Thay `ens33` bằng tên thật trong đoạn mẫu sau. Chỉ sửa phần dành cho card đó để tránh khai báo trùng.
 
 ```yaml
 network:
@@ -81,131 +71,88 @@ network:
           via: 192.168.20.1
 ```
 
-Áp dụng cấu hình từ console VM:
+Chạy `sudo netplan try` từ console B. Xác nhận khi địa chỉ đúng. Trên B, `ip route get 192.168.10.10` cần hiển thị `via 192.168.20.1`. Trên A, `ip route get 192.168.20.20` cần hiển thị `via 192.168.10.1`.
+
+### 3. Giới hạn lưu lượng và bật IDS
+
+Trong **Firewall > Rules > LAN**, thêm các luật IPv4 sau theo thứ tự từ trên xuống. Đặt chúng trước luật mặc định cho phép toàn bộ lưu lượng từ LAN. Giữ quyền quản trị pfSense từ A và giữ chức năng anti-lockout.
+
+| Thứ tự | Hành động | Nguồn | Đích | Giao thức |
+| --- | --- | --- | --- | --- |
+| 1 | Pass | `192.168.10.10` | `192.168.20.20` | ICMP Echo request |
+| 2 | Pass | `192.168.10.10` | `192.168.20.20` | TCP, cổng đích 8000 |
+| 3 | Block + Log | LAN net | OPT1 net | IPv4 còn lại |
+
+Bấm **Apply Changes**. pfSense theo dõi trạng thái nên gói trả lời của kết nối đã cho phép có thể quay về A. Không mở cổng WAN hay tạo port forward. Với lab riêng, giữ mặc định chặn kết nối mới từ OPT1 và kiểm tra các luật rộng có sẵn. Kiểm tra cả IPv6 nếu bạn bật giao thức này.
+
+1. Cho pfSense truy cập kho gói qua WAN NAT khi cài đặt. Vào **System > Package Manager > Available Packages**, tìm và cài `suricata`.
+2. Mở **Services > Suricata > Interfaces**, thêm instance trên **LAN**. Chọn chế độ chỉ cảnh báo, tắt **Block Offenders** và chế độ chặn inline. Bật EVE JSON, gồm sự kiện `alert`, nếu phiên bản gói hỗ trợ.
+3. Trong phần **LAN Rules**, chọn nhóm custom rules và dán nội dung [lab.rules](rules/lab.rules). Tên tab có thể thay đổi theo phiên bản. Nếu đổi IP lab, sửa địa chỉ A và B trong cả bốn luật triển khai. Giữ bản gốc trong repo để chạy PCAP tổng hợp.
+4. Lưu, áp dụng rồi khởi động instance LAN. Kiểm tra trạng thái chạy và nhật ký nạp luật. Xác nhận đủ bốn SID. Dùng một instance trên LAN để tránh đếm hai lần cùng luồng qua hai cổng.
+
+### 4. Bắt gói và tạo lưu lượng
+
+Trên B, tạo thư mục tạm chỉ chứa nội dung thử nghiệm. Nếu UFW đang bật và chặn dịch vụ, chỉ cho phép TCP/8000 từ A tới IP của B theo quy tắc IPv4 ở trên.
 
 ```bash
-sudo netplan try
-sudo netplan apply
+www=$(mktemp -d)
+printf 'Suricata VMware lab\n' > "$www/ids-lab.txt"
+printf 'Lab HTTP response\n' > "$www/index.html"
+python3 -m http.server 8000 --bind 192.168.20.20 --directory "$www"
 ```
 
-## Cho phép lưu lượng lab
+Giữ terminal B mở. Trên pfSense, vào **Diagnostics > Packet Capture**, chọn **LAN**, độ dài gói `0` và giới hạn 200 gói. Đặt bộ lọc theo host B `192.168.20.20`. Nếu giao diện hỗ trợ biểu thức BPF, dùng `host 192.168.10.10 and host 192.168.20.20`. Bấm **Start** trước khi gửi yêu cầu để thu cả phần bắt tay TCP.
 
-Trên `Firewall > Rules > LAN`, tạo hai luật IPv4 cho nguồn `192.168.10.10` đến đích `192.168.20.20`:
-
-- ICMP, kiểu Echo request.
-- TCP, cổng đích bất kỳ.
-
-Luật TCP rộng cho phép Nmap kiểm tra các cổng của VM đích. Mạng VMnet2 vẫn là mạng lab riêng. Không thêm luật WAN cho phép lưu lượng đến Ubuntu B.
-
-Trên Ubuntu B, tạo nội dung HTTP và chạy máy chủ thử nghiệm:
-
-```bash
-mkdir -p "$HOME/www"
-printf 'Suricata VMware lab\n' > "$HOME/www/ids-lab.txt"
-python3 -m http.server 8000 --bind 192.168.20.20 --directory "$HOME/www"
-```
-
-Giữ tiến trình máy chủ mở. Nếu UFW đang bật, cho phép TCP/8000 từ Ubuntu A:
-
-```bash
-sudo ufw allow from 192.168.10.10 to 192.168.20.20 port 8000 proto tcp
-```
-
-## Cài Suricata
-
-1. Mở `System > Package Manager > Available Packages` trên pfSense.
-2. Cài gói `suricata`.
-3. Mở `Services > Suricata` và tạo instance trên LAN.
-4. Chọn chế độ IDS. Tắt chặn inline và chặn offender để lab chỉ ghi cảnh báo.
-5. Thêm nội dung `rules/lab.rules` vào khu vực custom rules của instance. Tên tab có thể đổi theo phiên bản gói.
-6. Lưu, áp dụng cấu hình, khởi động instance. Xem danh sách rule đã nạp và xác nhận các SID `1000001` đến `1000004` xuất hiện.
-7. Bật EVE JSON nếu gói Suricata của bạn có tùy chọn đó và bạn muốn đối chiếu log chi tiết. Mở trang Alerts của instance để đọc SID, địa chỉ và thời điểm.
-
-Các rule dùng hai địa chỉ lab cụ thể. Cách này tránh phụ thuộc cách gói Suricata đặt biến `$HOME_NET` cho nhiều interface.
-
-## Tạo lưu lượng và đọc cảnh báo
-
-### Ping
-
-Trên Ubuntu A:
+Trên A, chạy các lệnh sau trong terminal có `curl`. Kiểm tra một Echo Reply và hai phản hồi HTTP 200. Để thử ngưỡng SYN, nhóm lệnh cuối tạo sáu kết nối HTTP riêng tới cùng trang chủ của B.
 
 ```bash
 ping -c 1 192.168.20.20
+curl --noproxy '*' -i http://192.168.20.20:8000/ids-lab.txt
+curl --noproxy '*' -i http://192.168.20.20:8000/
+sleep 11
+for i in 1 2 3 4 5 6; do
+  curl --noproxy '*' -fsS --max-time 2 http://192.168.20.20:8000/
+done
 ```
 
-SID `1000001` khớp ICMP Echo Request từ A đến B. Echo Reply không khớp rule này. Cảnh báo chứng minh Suricata nhìn thấy yêu cầu. Đối chiếu Echo Reply để xác nhận VM đích trả lời.
+Bấm **Stop** và tải PCAP về A. Dừng máy chủ thử nghiệm bằng **Ctrl+C** trên B. Gỡ ngoại lệ tạm trên UFW nếu đã thêm. Lưu lượng trực tiếp có số kết nối và số khung khác PCAP chính. Một số gói trong mẫu tổng hợp minh họa điều kiện của luật và có thể bị chính sách firewall trong lab chặn.
 
-### HTTP cơ bản
+### 5. Đối chiếu nhật ký
 
-Trên Ubuntu A:
+Trong **Services > Suricata > Alerts**, lọc theo instance LAN và SID. Đối chiếu `timestamp`, `src_ip`, `dest_ip`, cổng TCP và `alert.signature_id` với Wireshark. So sánh cùng múi giờ. Nếu có EVE, dùng thêm `flow_id` để nhóm các dòng cùng phiên.
+
+| Dấu hiệu | Kiểm tra tiếp |
+| --- | --- |
+| Không thấy gói trên LAN | Kiểm tra mạng của từng VM, địa chỉ MAC, gateway, interface bắt gói và bộ lọc. |
+| Có SYN nhưng không có phản hồi | Xem log firewall, đường về trên B, UFW và tiến trình HTTP đang lắng nghe tại IP của B. |
+| Có HTTP 200 nhưng thiếu cảnh báo | Xác nhận instance đang chạy, IP trong luật, SID đã nạp và thời điểm bắt đầu phiên TCP. |
+| Thiếu SID `1000003` | Đếm SYN từ A trong cùng cửa sổ 10 giây. Luật `flags:S` chỉ khớp khi cờ TCP phù hợp. |
+
+Khi viết báo cáo thực nghiệm, ghi phiên bản VMware, pfSense, Suricata, thời gian và tên interface. Với từng SID, ghi số lần quan sát, khung đối chiếu, kết luận và điều chưa xác minh. Giữ bản gốc ở máy riêng. Chỉ công bố bản đã kiểm tra và loại bỏ dữ liệu cá nhân, cookie, thông tin đăng nhập và lưu lượng quản trị.
+
+## Chạy Suricata ngoại tuyến
+
+Trên Ubuntu có Suricata, EVE JSON và `jq`, mở terminal tại thư mục gốc repo. Mỗi mẫu dùng một thư mục log riêng. Tùy chọn `-S` chỉ nạp bốn luật của lab. Tùy chọn `-r` đọc tệp tại chỗ, không phát gói ra mạng.
 
 ```bash
-curl -i http://192.168.20.20:8000/ids-lab.txt
+out=$(mktemp -d)
+cfg=/etc/suricata/suricata.yaml
+suricata -V
+suricata -T -c "$cfg" -S "$PWD/rules/lab.rules" -l "$out"
+for sample in lab-sample http-control; do
+  mkdir "$out/$sample"
+  suricata --runmode single -c "$cfg" -S "$PWD/rules/lab.rules" \
+    -r "pcap/$sample-synthetic.pcap" -l "$out/$sample"
+  echo "$sample"
+  jq -r 'select(.event_type=="alert") | [.timestamp,.alert.signature_id,.pcap_cnt,.src_ip,.dest_ip] | @tsv' "$out/$sample/eve.json"
+done
 ```
 
-SID `1000002` khớp GET đến URI `/ids-lab.txt`. SID `1000004` khớp yêu cầu HTTP đến cổng 8000. Một gói GET có thể tạo cả hai cảnh báo vì rule thứ hai rộng hơn. Mã trạng thái HTTP trong phản hồi xác nhận kết quả của máy chủ.
+Để tạo lại hai PCAP, chạy `python3 tools/generate_sample_pcap.py` với Python 3.9 trở lên. Script ghi đè đúng hai tệp mẫu. Lưu tệp bắt trực tiếp dưới tên riêng.
 
-### Quét cổng giới hạn bằng Nmap
+## Tài liệu tham khảo
 
-Chỉ chạy lệnh sau từ Ubuntu A đến Ubuntu B trong mạng lab:
-
-```bash
-nmap -sT -Pn -p 22,80,443,8000,8080 192.168.20.20
-```
-
-SID `1000003` theo dõi TCP SYN từ A đến B. Rule đặt `count 4, seconds 10`, vì vậy cảnh báo bắt đầu từ SYN thứ năm của cùng nguồn trong cửa sổ 10 giây. PCAP mẫu có năm SYN quét cổng trong khoảng thời gian đó. Các SYN khác từ cùng nguồn trong cửa sổ cũng được tính, nên đây là ngưỡng lưu lượng chứ không phải bộ nhận diện Nmap. Cảnh báo cho biết có nhiều lần thử mở kết nối trong thời gian ngắn, nhưng không chứng minh khai thác.
-
-`-sT` dùng kết nối TCP thông thường. Kết quả cổng `open`, `closed` hoặc `filtered` phản ánh phản hồi quan sát được. Nếu Suricata không cảnh báo, xem lại rule đã nạp, thời gian quét, cổng interface và log instance.
-
-### Yêu cầu HTTP từ Metasploit
-
-Mô-đun `auxiliary/scanner/http/http_version` truy vấn thông tin phiên bản HTTP. Chạy nó từ Ubuntu A và chỉ đặt Ubuntu B làm mục tiêu:
-
-```text
-msfconsole
-use auxiliary/scanner/http/http_version
-set RHOSTS 192.168.20.20
-set RPORT 8000
-run
-```
-
-SID `1000004` khớp yêu cầu HTTP tới dịch vụ. Cảnh báo cho biết IDS nhìn thấy HTTP trên cổng 8000. Gói HTTP và output của mô-đun cho biết máy chủ có phản hồi hay không. Cảnh báo này không nhận diện riêng Metasploit vì ứng dụng HTTP khác có thể gửi yêu cầu tương tự.
-
-## Bắt gói trên pfSense
-
-1. Mở `Diagnostics > Packet Capture`.
-2. Chọn LAN, đặt packet length là `0` để lưu đủ payload, và đặt packet count khoảng `2000`.
-3. Dùng filter `host 192.168.10.10 and host 192.168.20.20`.
-4. Bắt đầu capture, chạy lần lượt ping, curl, Nmap và mô-đun Metasploit, rồi dừng capture.
-5. Tải PCAP và mở bằng Wireshark. Tìm `icmp`, `tcp.flags.syn == 1`, hoặc `tcp.port == 8000`.
-6. Đối chiếu thời gian, địa chỉ nguồn, địa chỉ đích, cổng và HTTP status với cảnh báo Suricata.
-
-PCAP trên LAN là bằng chứng về gói tin đã quan sát. Cảnh báo là quyết định khớp rule. Chỉ dùng cả hai để kết luận. Một cảnh báo về SYN không nói cổng đích mở. Một cảnh báo HTTP không nói ứng dụng trả về thành công.
-
-## Đọc PCAP mẫu
-
-`pcap/lab-sample-synthetic.pcap` chứa các gói tổng hợp sau:
-
-- Một ICMP Echo Request và một Echo Reply giữa hai địa chỉ lab.
-- Năm TCP SYN từ Ubuntu A tới các cổng 22, 80, 443, 8000 và 8080, để minh họa ngưỡng phát hiện chuỗi SYN.
-- Một HTTP GET `/ids-lab.txt` và phản hồi HTTP 200.
-- Một HTTP GET `/` và phản hồi HTTP 200 để minh họa yêu cầu HTTP chung.
-
-PCAP này không được thu bằng Suricata hay VMware. Khi báo cáo, gọi nó là mẫu tổng hợp. Sau khi tự thu, thay nó bằng bản ghi của bạn và ghi rõ ngày, phiên bản pfSense, Suricata, VMware, địa chỉ lab và rule revision.
-
-Bạn có thể dựng lại tệp này bằng `python tools/generate_sample_pcap.py`. Timestamp, địa chỉ MAC, gói tin và nội dung HTTP đều là dữ liệu tổng hợp.
-
-## Repo GitHub
-
-Repo công khai nằm tại [Mabuj69/pfsense-suricata-vmware-lab](https://github.com/Mabuj69/pfsense-suricata-vmware-lab). Nội dung mẫu gồm hướng dẫn, rule, script và PCAP tổng hợp.
-
-Trước khi thay PCAP tổng hợp bằng bản ghi thật, mở bản ghi bằng Wireshark. Loại bỏ traffic quản trị, cookie, thông tin xác thực, địa chỉ ngoài lab và dữ liệu cá nhân. Ghi rõ PCAP là tổng hợp hay thực đo.
-
-## Tham khảo
-
-- [Netgate: Packet Capture GUI](https://docs.netgate.com/pfsense/en/latest/diagnostics/packetcapture/webgui.html)
-- [Netgate: pfSense documentation](https://docs.netgate.com/pfsense/en/latest/)
-- [Suricata: Rule documentation](https://docs.suricata.io/en/latest/rules/intro.html)
-- [Suricata: HTTP keywords](https://docs.suricata.io/en/latest/rules/http-keywords.html)
-- [Rapid7: Metasploit documentation](https://docs.metasploit.com/)
-
+- [Netgate, cách pfSense xử lý luật firewall](https://docs.netgate.com/pfsense/en/latest/firewall/rule-methodology.html)
+- [Netgate, bắt gói trong giao diện web](https://docs.netgate.com/pfsense/en/latest/diagnostics/packetcapture/webgui.html)
+- [Suricata, từ khóa HTTP](https://docs.suricata.io/en/latest/rules/http-keywords.html)
+- [Suricata, ngưỡng cảnh báo](https://docs.suricata.io/en/latest/rules/thresholding.html)
