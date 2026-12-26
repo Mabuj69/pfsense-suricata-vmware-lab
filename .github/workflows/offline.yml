@@ -1,0 +1,63 @@
+name: Offline IDS check
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/offline.yml'
+      - 'pcap/*.pcap'
+      - 'rules/*.rules'
+      - 'tools/generate_sample_pcap.py'
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the two generated captures
+        run: |
+          python3 tools/generate_sample_pcap.py
+          git diff --exit-code -- pcap/
+      - name: Install Suricata
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends suricata
+          suricata -V | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Read synthetic captures and check EVE alerts
+        run: |
+          set -eu
+          out="$(mktemp -d)"
+          cfg=/etc/suricata/suricata.yaml
+          suricata -T -c "$cfg" -S "$PWD/rules/lab.rules" -l "$out"
+          for sample in lab-sample http-control; do
+            mkdir "$out/$sample"
+            suricata --runmode single -c "$cfg" -S "$PWD/rules/lab.rules" -r "pcap/$sample-synthetic.pcap" -l "$out/$sample"
+          done
+          python3 - "$out" <<'PY'
+          import collections, json, os, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          expected = {"lab-sample": {1000001: "positive", 1000002: "positive", 1000003: "positive", 1000004: "positive"}, "http-control": {1000001: "zero", 1000002: "zero", 1000003: "zero", 1000004: "positive"}}
+          failed = []
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print("\nSample | SID | Alerts | EVE pcap_cnt\n--- | --- | ---: | ---", file=summary)
+              for sample, targets in expected.items():
+                  alerts = collections.defaultdict(list)
+                  for line in (root / sample / "eve.json").read_text().splitlines():
+                      event = json.loads(line)
+                      if event["event_type"] == "alert":
+                          sid = event["alert"]["signature_id"]
+                          alerts[sid].append(str(event.get("pcap_cnt", "?")))
+                  for sid, expectation in targets.items():
+                      hits = alerts[sid]
+                      print(sample, sid, len(hits), ", ".join(hits) or "-", sep=" | ", file=summary)
+                      if expectation == "positive" and not hits:
+                          failed.append((sample, sid, len(hits), "at least 1"))
+                      if expectation == "zero" and hits:
+                          failed.append((sample, sid, len(hits), 0))
+          if failed:
+              sys.exit(f"Observed vs expected counts: {failed}")
+          PY
