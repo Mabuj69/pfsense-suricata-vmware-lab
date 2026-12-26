@@ -1,4 +1,4 @@
-"""Build a small synthetic Ethernet PCAP for the lab README."""
+"""Write reproducible Ethernet fixtures to disk without sending packets."""
 
 from pathlib import Path
 import socket
@@ -122,5 +122,11 @@ for source_port, destination_port in zip(range(41001, 41006), (22, 80, 443, 8000
 http_exchange(42000, "/ids-lab.txt", b"Suricata VMware lab\n")
 http_exchange(42001, "/", b"Lab HTTP response\n")
 
-write_pcap(Path(__file__).resolve().parents[1] / "pcap" / "lab-sample-synthetic.pcap")
+output_dir = Path(__file__).resolve().parents[1] / "pcap"
+write_pcap(output_dir / "lab-sample-synthetic.pcap")
 
+# A single ordinary GET is the control for the path and SYN threshold rules.
+packets.clear()
+ident = 1
+http_exchange(42001, "/", b"Lab HTTP response\n")
+write_pcap(output_dir / "http-control-synthetic.pcap")
